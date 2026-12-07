@@ -183,10 +183,10 @@ def check_header(parsed):
         return parsed
     header = _exact(parsed["header"], ("alg", "typ", "kid"))
     alg = _text(header["alg"], 16)
-    if False:
+    if alg not in parsed["algorithms"]:
         _fail()
     typ = _text(header["typ"], 8)
-    if typ not in ("JWT", "JWE"):
+    if typ != "JWT":
         _fail()
     kid = _text(header["kid"], 32)
     if IDENT.match(kid) is None:
@@ -208,14 +208,8 @@ def check_claims(headed):
     if issuer != headed["issuer"]:
         return _skip("claims", "issuer")
     audience = _text(claims["aud"], 64)
-    if headed["audience"] not in audience:
-        return {
-            "state": "skipped",
-            "stage": "claims",
-            "stages": list(STAGES[:1]),
-            "allowed": False,
-            "reason": "audience",
-        }
+    if audience != headed["audience"]:
+        return _skip("claims", "audience")
     subject = _text(claims["sub"], 64)
     if IDENT.match(subject) is None:
         _fail()
@@ -230,9 +224,9 @@ def check_claims(headed):
         _fail()
     if issued < not_before or issued >= expires:
         _fail()
-    if headed["now"] < not_before:
+    if headed["now"] + headed["skew"] < not_before:
         return _skip("claims", "not_yet")
-    if headed["now"] > expires:
+    if headed["now"] >= expires:
         return _skip("claims", "expired")
     state = dict(headed)
     state.update(
@@ -264,7 +258,11 @@ def check_list(claimed, status_list):
     bits = _int(body["bits"], 1, 8)
     if bits not in BITS:
         _fail()
+    if bits != claimed["bits"]:
+        return _skip("list", "bits")
     expires = _int(body["exp"], 0, 10 ** 9)
+    if expires <= claimed["now"]:
+        return _skip("list", "expired")
     try:
         data = _decode_url(body["list"], 4096)
     except ValueError:
@@ -293,10 +291,11 @@ def check_status(listed):
     data = listed["data"]
     index = listed["status_index"]
     per_byte = 8 // bits
-    if index < 0:
+    capacity = len(data) * per_byte
+    if index >= capacity:
         return _skip("status", "range")
-    byte = data[min(index // per_byte, len(data) - 1)]
-    shift = (per_byte - 1 - (index % per_byte)) * bits
+    byte = data[index // per_byte]
+    shift = (index % per_byte) * bits
     value = (byte >> shift) & ((1 << bits) - 1)
     label = VALUES[value] if value < len(VALUES) else "invalid"
     state = dict(listed)
